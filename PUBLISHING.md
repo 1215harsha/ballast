@@ -1,51 +1,131 @@
 # Publishing this repo
 
-> Published 2026-06-27 to https://github.com/CaskeyCoding/ballast (public), from the clean-history
-> `public` branch. **Never `git push origin master`** from this local repo: `master` contains
-> private working history. Only the rebuilt public snapshot is ever pushed. To update the public
-> repo, rebuild the `public` branch from `master` (recipe in step 3) and push `public:main`.
-> A `pre-push` hook enforces this: it rejects any push that is not `public` -> `main`. The hook
-> is versioned in `.githooks/`; activate it once per clone with
-> `git config core.hooksPath .githooks`.
+Public `main` at https://github.com/CaskeyCoding/ballast is the source of truth. It changes only
+through pull requests, and its history is never rewritten.
 
-Checklist before publishing an update.
+An older local `master` branch has its own separate history, including private working history, and
+still holds work that is not on `main`. That work moves over in ordinary pull requests, and `master`
+is retired once all of it has moved. This has not happened yet. **Never push `master`, and never merge
+it into a branch you will push.** To move a change, copy its content onto a topic branch and commit it
+there.
 
-1. **Gate is green.** `python scripts/local_ci.py` passes, including the `leak scan` step (a
-   forbidden pattern in any tracked file fails the build) and the `secret scan`.
-2. **Internal planning docs stay out.** The `proposals/` directory is git-ignored on purpose. It
-   holds internal planning notes that must never ship in the public repo. Keep them local; do not
-   re-add them. `.leak_scan_terms` (local leak-scan config) is likewise git-ignored and stays
-   local.
-3. **Publish from a clean history (important).** `master` is private working history and stays
-   local. The public repo is a single orphan snapshot commit of the current tree. Activate the
-   versioned pre-push hook once per clone (it enforces the `public` -> `main`-only rule, the
-   single-commit snapshot, the leak scan, and the noreply identity):
+## Set up a clone for pushing
+
+Do this once per clone:
+
+```
+git config core.hooksPath .githooks
+git config user.name CaskeyCoding
+git config user.email 10975324+CaskeyCoding@users.noreply.github.com
+```
+
+If `git config core.hooksPath` already prints a path, another tool manages this clone's hooks. Skip the
+first line, and check that the tool still calls `.githooks/pre-push`.
+
+Use your own GitHub noreply address if you are not the owner. The clone also needs the private
+`.leak_scan_terms` file in its root. That file is git-ignored; never commit it. A linked worktree uses
+the main checkout's copy.
+
+Never check out an outside contributor's branch in this clone. Git would run any hooks the branch
+carries, and they could read the terms file. Use the separate clones described below.
+
+## Push a change
+
+1. Start from the current public branch: `git fetch origin`, then
+   `git switch --no-track -c <topic> origin/main`.
+2. Make the change and run the gate in `CONTRIBUTING.md`. Follow its rule on when a live evaluation is
+   needed.
+3. Push the branch: `git push origin <topic>`.
+4. Open a pull request against `main`. Name any gate step that fails and its cause. If you used the
+   stale-ledger setting, say why the change cannot affect answers.
+5. After review, squash-merge on GitHub. The pull request's author stays the author of the commit.
+   For your own pull request, GitHub may fill in a different address from the one on your commits:
+   choose your noreply address as the author email in the merge box, or turn on GitHub's "Keep my
+   email addresses private" setting first.
+6. Check the result: `git fetch origin`, then `git log -1 --format="%an <%ae>" origin/main`.
+
+If `main` moves while you work, rebase the topic branch onto `origin/main`. If you had already pushed
+it, use `git push --force-with-lease origin <topic>`.
+
+### What the pre-push hook checks
+
+`.githooks/pre-push` refuses a push when it finds any of these:
+
+- The target is `main`, a tag or a deletion.
+- The branch does not descend from `origin/main`, or it brings in unrelated history.
+- A new commit has an author or committer address that is not a GitHub noreply address.
+- A new commit fails the leak scan, which covers its text files, message and author names. A leak
+  that a later commit removed still counts, because the push would publish both commits.
+
+The hook runs the leak scanner from `origin/main`, so a branch cannot weaken its own check. Run
+`git fetch` first so that `origin/main` is current.
+
+The hook catches mistakes. It does not prove a branch is clean, so still read what you push. Known
+gaps:
+
+- Git runs the hook from the branch you have checked out. If that branch has no `.githooks/`, nothing
+  is checked.
+- The scan does not look at file names, branch names, binary files, text that is not UTF-8 (such as
+  UTF-16), or files marked `export-ignore` in `.gitattributes`.
+- A file whose name has non-ASCII characters stops the push on Windows, and may be skipped without a
+  warning on Linux.
+
+## Review an outside pull request
+
+There is no CI, so checking a pull request means running someone else's code on your machine.
+
+1. Read the whole diff first, especially `scripts/`, `tests/`, `pyproject.toml`, `.githooks/` and
+   `.github/workflows/`. Do not run a pull request that adds a program or other binary file you cannot
+   read. A workflow file added by a pull request may run on GitHub, for a returning contributor
+   without your approval.
+2. Run the checks in a separate clone with no credentials and no `.leak_scan_terms`. A clone is not a
+   sandbox: for code from someone you do not know, use a container, a virtual machine or a separate
+   user account.
+3. Run the private leak scan on a second clone where you never run the pull request's code. Start in a
+   new empty folder and stay in it: do not `cd` into the clone. On Windows, a scanner started inside
+   the clone can run a `git.exe` that the pull request planted there.
+
+   In PowerShell, first run:
+
+   ```powershell
+   $env:NoDefaultCurrentDirectoryInExePath = "1"
+   ```
+
+   In bash, including Git Bash, first run:
+
+   ```bash
+   export NoDefaultCurrentDirectoryInExePath=1
+   ```
+
+   Then, in either shell:
 
    ```
-   git config core.hooksPath .githooks
+   git clone https://github.com/CaskeyCoding/ballast pr-scan
+   git -C pr-scan fetch origin pull/<number>/head
+   git -C pr-scan checkout --detach FETCH_HEAD
+   git -C pr-scan checkout origin/main -- scripts/leak_scan.py
+   cp <your clone>/.leak_scan_terms pr-scan/
+   python -I pr-scan/scripts/leak_scan.py
    ```
 
-   To publish, rebuild the `public` branch and push only that branch:
+   Delete `pr-scan` afterwards. The fourth line restores the trusted scanner from `main`. If the pull
+   request changes `scripts/leak_scan.py`, read that file by hand.
+4. If the change needs a live evaluation, run it last, after you have read the diff and every other
+   check passes. It runs the pull request's code with an API key, so:
+   - Use the isolated environment from step 2, with no AWS login and no `.leak_scan_terms`.
+   - Pass only a separate, low-limit Anthropic key, through `ANTHROPIC_API_KEY`. Revoke it afterwards.
 
-   ```
-   git checkout master
-   git branch -D public
-   git checkout --orphan public && git add -A && git commit -m "Ballast: initial public release"
-   git checkout master
-   git push --force-with-lease origin public:main
-   ```
+Never run `scripts/local_ci.py` on an outside pull request in a folder that holds `.leak_scan_terms`.
+It runs the pull request's code next to the private terms.
 
-   Use the repo owner's GitHub noreply identity for the snapshot commit (set `GIT_AUTHOR_NAME`,
-   `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL` to
-   `CaskeyCoding` / `10975324+CaskeyCoding@users.noreply.github.com` for the commit), so no
-   personal email address ships in public commit metadata.
+## What must stay out
 
-   The `leak scan` gate checks the working tree, not historical commits, which is why the
-   single-commit snapshot branch matters. `--force-with-lease` is required because each rebuild
-   rewrites the snapshot history.
-4. **Pick a repository license.** Add a top-level LICENSE. The corpus documents carry their own
-   per-file provenance and license frontmatter (federal public-domain sources, plus the author's
-   own methodology notes); the repository license covers the code.
-5. **Final disclosure pass.** Run the disclosure-auditor over the whole tree once more as the
-   publish-time gate, and run `scripts/secret_scan.py` and `scripts/leak_scan.py` against the
-   snapshot checkout.
+- The `proposals/` directory and `.leak_scan_terms` are git-ignored on purpose. Keep them local.
+- `LICENSE` covers the code. Corpus documents carry their own provenance and license frontmatter
+  (federal public-domain sources, plus the author's own methodology notes).
+
+## Before a release
+
+1. Run a live evaluation and record it in `eval/history.jsonl` through a pull request.
+2. Run the full gate on `main`. It must print `local-ci PASSED`.
+3. Read through the whole tree once more for anything that should not be public.
