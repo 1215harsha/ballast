@@ -10,12 +10,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-# (input_usd_per_mtok, output_usd_per_mtok). Approximate list prices; adjust as they change.
+# (input_usd_per_mtok, output_usd_per_mtok). 5.5 rows: first-party list prices as of 2026-10.
 PRICE_TABLE: dict[str, tuple[float, float]] = {
-    "claude-opus-4-8": (15.0, 75.0),
+    "claude-opus-5-5": (4.0, 20.0),
+    "claude-sonnet-5-5": (2.0, 10.0),
+    "claude-haiku-5-5": (0.10, 0.50),
+    "claude-opus-4-8": (5.0, 25.0),
     "claude-sonnet-4-6": (3.0, 15.0),
     "claude-haiku-4-5-20251001": (1.0, 5.0),
     "fake-model": (0.0, 0.0),
+}
+
+# Models that charge more for a long prompt: (prompt tokens above which it applies, prices). The
+# higher prices cover the whole request, input and output.
+_LONG_PROMPT_PRICE: dict[str, tuple[int, tuple[float, float]]] = {
+    "claude-haiku-5-5": (100_000, (0.50, 2.50)),
 }
 
 # Unknown models fall back to Sonnet-class pricing rather than 0, so an unpriced model never
@@ -38,12 +47,16 @@ def context_limit_for(model: str) -> int:
     return CONTEXT_LIMITS.get(model, 200_000)
 
 
-def price_for(model: str) -> tuple[float, float]:
+def price_for(model: str, input_tokens: int = 0) -> tuple[float, float]:
+    if model in _LONG_PROMPT_PRICE:
+        threshold, prices = _LONG_PROMPT_PRICE[model]
+        if input_tokens > threshold:
+            return prices
     return PRICE_TABLE.get(model, _FALLBACK_PRICE)
 
 
 def cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
-    pin, pout = price_for(model)
+    pin, pout = price_for(model, input_tokens)
     return (input_tokens * pin + output_tokens * pout) / 1_000_000
 
 
