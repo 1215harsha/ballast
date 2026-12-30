@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from ballast.core import cache, llm, structured, testing
+from ballast.core import cache, llm, providers, structured, testing
 from ballast.core.cache import CachingClient, ResponseCache
 from ballast.core.config import ModelRegistry, Settings
 from ballast.core.cost import CostMeter, cost_usd
@@ -29,6 +29,7 @@ from ballast.core.llm import (
     LLMRefusal,
     StreamingClient,
 )
+from ballast.core.openai_client import OpenAIClient
 from ballast.core.trace import MeteredClient, Trace
 from ballast.gateway.gateway import Gateway
 from ballast.gateway.input.advice import AdviceSolicitationGuard
@@ -137,6 +138,7 @@ def test_every_client_uses_the_same_reply_limit() -> None:
         StreamingClient.stream,
         llm.ClaudeClient.complete,
         llm.ClaudeClient.stream,
+        OpenAIClient.complete,
         MeteredClient.complete,
         MeteredClient.stream,
         cache.CachingClient.complete,
@@ -182,7 +184,7 @@ def _run_ask(
     monkeypatch: pytest.MonkeyPatch, question: str, reply: Callable[[dict[str, Any]], Any]
 ) -> tuple[int, list[Trace], _SDK]:
     sdk, saved = _SDK(reply), []
-    monkeypatch.setattr(ask, "ClaudeClient", lambda key: _claude(sdk))
+    monkeypatch.setattr(providers, "ClaudeClient", lambda key: _claude(sdk))
     monkeypatch.setattr(ask, "get_embedder", lambda *a, **k: HashingEmbedder())
     monkeypatch.setattr(ask, "Settings", lambda: Settings(_env_file=None, anthropic_api_key="test"))
     monkeypatch.setattr(ask, "save_trace", saved.append)
