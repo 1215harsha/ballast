@@ -1248,7 +1248,7 @@ sequenced so the loop keeps producing reviewable PRs long after the demo works.
 - tests: a synthetic call at 90% token budget degrades gracefully; a clean call under budget proceeds normally
 - files: core/llm.py, core/cost.py
 - deps: CORE-6
-- status: open
+- status: done
 - pr: -
 
 ### RAG-16
@@ -1261,7 +1261,7 @@ sequenced so the loop keeps producing reviewable PRs long after the demo works.
 - tests: a retrieval with 50+ low-scoring chunks is truncated before generate; a clean retrieval is untouched
 - files: rag/nodes.py, rag/truncate.py
 - deps: RAG-2, CORP-8
-- status: open
+- status: done
 - pr: -
 
 ### EVAL-21
@@ -1274,7 +1274,7 @@ sequenced so the loop keeps producing reviewable PRs long after the demo works.
 - tests: an answer citing a chunk but making unrelated claims is caught; full support scores high
 - files: eval/metrics/citation_accuracy.py
 - deps: EVAL-3
-- status: open
+- status: done
 - pr: -
 
 ### EVAL-22
@@ -1355,7 +1355,7 @@ sequenced so the loop keeps producing reviewable PRs long after the demo works.
 - tests: two runs with different block patterns produce distinct rule counts; the HTML view generates and parses
 - files: obs/guardrail_analytics.py, obs/dashboard_guardrails.html
 - deps: OBS-1, GW-14
-- status: open
+- status: done
 - pr: -
 
 ### SEC-6

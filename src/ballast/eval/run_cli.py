@@ -1,10 +1,16 @@
 """`make eval` / `python -m ballast.eval.run_cli`: the real eval run over the golden set.
 
 Wires the live gateway + RAG as the per-question process, judges faithfulness with a cheap model,
-writes a results file, appends the metrics ledger, and prints a summary. `--limit N`, `--only ids`
-and `--category cat` run a subset (cheaper and faster for a quick check); subset runs write a
-results file but do NOT touch the committed ledger, since their metrics are not comparable to a
-full-set baseline. The cache and budget guard keep cost bounded.
+writes a results file, appends the metrics ledger, and prints a summary. Credentials are resolved
+env-first (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`); AWS Secrets Manager is queried only when
+`ANTHROPIC_SECRET_ID` or `OPENAI_SECRET_ID` is explicitly set (or with `CREDENTIAL_SOURCE=aws_only`
+in an isolated paid runner). `--limit N`, `--only ids` and `--category cat` run a subset (cheaper
+and faster for a quick check); subset runs write a results file but do NOT touch the committed
+ledger, since their metrics are not comparable to a full-set baseline. The cache and budget guard
+keep cost bounded.
+
+Each case is appended to `eval/results/*.cases.jsonl` as it finishes. A model, guardrail or judge
+failure is recorded as a failed case and the run continues; the command then exits nonzero.
 """
 
 from __future__ import annotations
@@ -14,17 +20,27 @@ import uuid
 from collections.abc import Sequence
 
 from ballast.core.cache import CachingClient, ResponseCache
-from ballast.core.config import ModelRegistry, Settings
+from ballast.core.config import Settings
 from ballast.core.cost import CostMeter
 from ballast.core.embed import get_embedder
 from ballast.core.ingest import CORPUS_DIR, build_index, chunk_corpus
-from ballast.core.llm import ClaudeClient, LLMClient
+from ballast.core.llm import LLMClient
+from ballast.core.providers import create_client, create_registry
 from ballast.core.store import get_store
 from ballast.core.trace import MeteredClient, Trace
 from ballast.eval.ledger import append_entry, git_sha
 from ballast.eval.metrics.faithfulness import faithfulness_score
 from ballast.eval.metrics.relevancy import relevancy_score
-from ballast.eval.runner import ProcessOutput, run_evaluation, write_results
+from ballast.eval.runner import (
+    CaseResult,
+    ProcessOutput,
+    append_case,
+    case_log_path,
+    run_evaluation,
+    traced_output,
+    warn_if_unsaved,
+    write_results,
+)
 from ballast.eval.schema import load_golden
 from ballast.gateway.compose import HookContext, compose_post, compose_pre
 from ballast.gateway.gateway import Gateway
@@ -40,13 +56,13 @@ def main() -> None:
     parser.add_argument("--category", default=None, help="run only records in this category")
     args = parser.parse_args()
 
-    settings = Settings()
-    registry = ModelRegistry()
-    embedder = get_embedder(settings.embedder, model_name=settings.embed_model)
+    settings = Settings().model_copy(update={"cache_enabled": False})
+    registry = create_registry(settings)
+    embedder = get_embedder(settings.embedder, model_name=settings.embed_model, settings=settings)
     store = get_store(settings.vector_store, chroma_dir=settings.chroma_dir)
     build_index(CORPUS_DIR, embedder, store=store)
     pairs = [(c.chunk_id, c.text) for c in chunk_corpus(CORPUS_DIR)]
-    raw = ClaudeClient(settings.resolve_api_key())
+    raw = create_client(settings)
     cache = ResponseCache.load(settings.eval_cache_path) if settings.eval_cache else None
     base: LLMClient = CachingClient(raw, cache) if cache else raw
     judge_client = MeteredClient(base, CostMeter(settings.run_budget_usd * 100), Trace("judge"))
@@ -55,8 +71,7 @@ def main() -> None:
     pre = compose_pre(settings.pre_hooks, ctx)
     post = compose_post(settings.post_hooks, ctx)
 
-    def process(question: str) -> ProcessOutput:
-        trace = Trace(run_id=uuid.uuid4().hex[:8])
+    def answer(question: str, trace: Trace) -> Answer:
         client = MeteredClient(base, CostMeter(settings.run_budget_usd), trace)
         graph = build_pipeline(
             settings, client, registry, trace, store=store, embedder=embedder, chunks=pairs
@@ -66,11 +81,16 @@ def main() -> None:
             result = graph.invoke({"question": q, "correction": correction or "", "retries": 0})
             return Answer(text=result["answer"], citations=result.get("citations", []))
 
-        resp = Gateway(handler, pre_hooks=pre, post_hooks=post).process(question)
-        save_trace(trace)
-        return ProcessOutput(
-            resp.answer.text, resp.answer.citations, trace.total_latency_s, trace.total_cost_usd
-        )
+        resp = Gateway(handler, pre_hooks=pre, post_hooks=post, trace=trace).process(question)
+        return resp.answer
+
+    def process(question: str) -> ProcessOutput:
+        trace = Trace(run_id=uuid.uuid4().hex[:8])
+        try:
+            return traced_output(trace, lambda: answer(question, trace))
+        finally:
+            with warn_if_unsaved("trace"):
+                save_trace(trace)
 
     def judge_faithful(q: str, a: str, sources: Sequence[str]) -> float:
         return faithfulness_score(judge_client, q, a, sources, registry=registry)
@@ -94,19 +114,27 @@ def main() -> None:
         parser.error("no golden records selected")
     subset = len(records) < total
 
+    sha = git_sha()
+    log = case_log_path(sha)
+
+    def save_case(case: CaseResult) -> None:
+        with warn_if_unsaved("case result"):
+            append_case(log, case)
+        if cache is not None:
+            with warn_if_unsaved("response cache"):
+                cache.save(settings.eval_cache_path)  # a re-run reuses the replies already paid for
+
     print(f"running eval over {len(records)} records...")
+    print(f"saving each case to {log}")
     result = run_evaluation(
         records,
         process=process,
         judge_faithful=judge_faithful,
         store=store,
         judge_relevant=judge_relevant,
+        on_case=save_case,
     )
 
-    if cache is not None:
-        cache.save(settings.eval_cache_path)  # persist for repeatable re-runs
-
-    sha = git_sha()
     path = write_results(result, sha)
     if subset:
         # A partial run's metrics are not comparable to a full-set baseline; keep it out of
@@ -120,6 +148,13 @@ def main() -> None:
     print("metrics:")
     for k, v in result.metrics.items():
         print(f"  {k}: {v:.4f}")
+
+    failed = [c for c in result.cases if c.failed]
+    if failed:
+        print(f"\n{len(failed)} of {result.n} case(s) FAILED to run; this is not a valid result:")
+        for c in failed:
+            print(f"  {c.id}: {c.error}")
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

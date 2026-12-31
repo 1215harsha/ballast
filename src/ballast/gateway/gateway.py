@@ -7,12 +7,16 @@ recorded in an audit trail so you can see what was blocked, redacted, or rewritt
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from ballast.core.trace import Trace
 from ballast.gateway import fallback
 from ballast.gateway.types import Answer, HookResult, Request
+
+logger = logging.getLogger(__name__)
 
 
 class PreHook(Protocol):
@@ -55,10 +59,35 @@ class Gateway:
         *,
         pre_hooks: Sequence[PreHook] = (),
         post_hooks: Sequence[PostHook] = (),
+        trace: Trace | None = None,
     ) -> None:
         self._handler = handler
         self._pre = list(pre_hooks)
         self._post = list(post_hooks)
+        self._trace = trace
+
+    def _record_audit(self, audit: list[AuditEntry]) -> None:
+        """Copy the audit to the trace, without reasons and without ever failing the request.
+
+        A reason can be free text a model wrote about the question or the answer, and traces are
+        saved to disk, so it stays in the audit that the caller receives.
+        """
+        if self._trace is None:
+            return
+        hook = ""
+        try:
+            for entry in audit:
+                if entry.action != "retry":  # a retry belongs to the guard that just blocked
+                    hook = entry.hook
+                self._trace.record_decision(
+                    kind=f"gateway.{entry.stage}",
+                    outcome=entry.action,
+                    rule=entry.rule or entry.hook,
+                    hook=hook,
+                )
+        except Exception:  # noqa: BLE001 - the answer is already decided; keep it
+            run_id = getattr(self._trace, "run_id", "unknown")
+            logger.warning("could not record gateway decisions for run %s", run_id, exc_info=True)
 
     def _run_post(
         self, request: Request, answer: Answer, audit: list[AuditEntry]
@@ -81,6 +110,7 @@ class Gateway:
             result = pre.check(request)
             audit.append(AuditEntry("input", pre.name, result.action, result.rule, result.reason))
             if result.action == "block":
+                self._record_audit(audit)
                 return GatewayResponse(fallback.blocked_input(result.reason), True, audit)
             if result.action == "modify" and result.request is not None:
                 request = result.request
@@ -96,5 +126,7 @@ class Gateway:
             answer, blocked = self._run_post(request, answer, audit)
 
         if blocked is not None:
+            self._record_audit(audit)
             return GatewayResponse(fallback.blocked_output(blocked.reason), True, audit)
+        self._record_audit(audit)
         return GatewayResponse(answer, False, audit)

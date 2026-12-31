@@ -25,6 +25,9 @@ runs/
 # Eval LLM response cache (regenerable)
 .eval_cache.json
 
+# Opt-in local runtime response and embedding caches (regenerable, plaintext replies)
+.ballast_cache/
+
 # OS
 .DS_Store
 Thumbs.db
@@ -37,3 +40,7 @@ proposals/
 
 # Coverage artifacts
 .coverage
+
+# OBS-4 guardrail analytics output (regenerable exhaust, like runs/)
+obs/guardrail_report.json
+obs/dashboard_guardrails.html

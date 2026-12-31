@@ -1,9 +1,12 @@
 # ballast task surface. The real logic lives in scripts/ so it is portable to
 # machines without make (run `python scripts/local_ci.py` directly there).
+# Live targets (ask, eval, eval-matrix, calibrate, demo) resolve credentials env-first
+# (ANTHROPIC_API_KEY or OPENAI_API_KEY); AWS Secrets Manager is queried only when
+# ANTHROPIC_SECRET_ID or OPENAI_SECRET_ID is explicitly set.
 # More targets (ingest, ask, eval, dashboard, demo) are added as backlog items land.
 
 .PHONY: help install lint typecheck test local-ci ingest corpus-stats ask eval eval-gate \
-	eval-matrix calibrate dashboard viz trace usage demo
+	eval-matrix calibrate dashboard viz trace usage guardrail-report demo
 
 help: ## List targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | \
@@ -58,6 +61,9 @@ trace: ## View a saved run trace: make trace RUN=<id>
 
 usage: ## Aggregate cost and tokens across saved run traces, by model and node
 	python -m ballast.obs.usage
+
+guardrail-report: ## Report per-rule guardrail blocks, rates, and latency as JSON and HTML
+	python -m ballast.obs.guardrail_analytics
 
 demo: ## Run three curated questions showing a guardrail block, a self-heal retry, and a cited answer
 	python examples/demo.py
